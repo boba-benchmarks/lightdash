@@ -46,7 +46,7 @@ jobs:
         uses: coldteadotai/boba@v1
         with:
           working-directory: packages/visualization
-          config: browser/playwright.config.ts
+          config: packages/visualization/browser/playwright.config.ts
           turbo: ${{ inputs.turbo }}
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
         if: failure()
