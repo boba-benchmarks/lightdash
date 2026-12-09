@@ -249,16 +249,18 @@ jobs:
   # and checks the DOM ECharts produces. Runs in parallel with Build & Lint.
   visualization-browser:
     name: Visualization in Chromium
-    runs-on: depot-ubuntu-24.04-4
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'coldtea-boba-outside' || 'coldtea-boba' }}
     steps:
       - uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
         with:
           egress-policy: audit
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      # Build & Lint saves the pnpm store on Depot, which this Boba job cannot
+      # read, so this job saves its own copy.
       - uses: pnpm/setup@fa36a5ef7dcdefc3a7cb25655c122e00cf6e636e # v3.1.2
         with:
           cache: true
-          save-cache: false
+          save-cache: true
           install: false
 
       - name: Install packages
@@ -266,7 +268,10 @@ jobs:
       - name: Install Chromium
         run: pnpm -F visualization exec playwright install --with-deps chromium
       - name: Draw every chart type in Chromium
-        run: pnpm -F visualization test:browser
+        uses: coldteadotai/boba@v1
+        with:
+          working-directory: packages/visualization
+          config: packages/visualization/browser/playwright.config.ts
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
         if: failure()
         with:
