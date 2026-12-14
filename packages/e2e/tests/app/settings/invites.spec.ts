@@ -40,6 +40,12 @@ test.describe('Settings - Invites', () => {
             })
             .click();
         await expect(page).toHaveURL(/\/organization-setup/);
+        // Boba runs Lightdash inside the job instead of against a preview
+        // deployment, so the app answers in a few milliseconds. The sign-up
+        // form can then remount once while the app settles its redirect,
+        // which clears a field typed too early. Wait for the page to settle
+        // before typing.
+        await page.waitForLoadState('networkidle');
         await page.getByLabel('First name').fill('Mary');
         await page.getByLabel('Last name').fill('Green');
         await page.getByPlaceholder('Select your role').click();
