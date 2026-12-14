@@ -12,6 +12,10 @@
 # - No warehouse secrets. tests/app/createProjects.spec.ts is the only spec that
 #   needs them (Snowflake, Databricks, Trino, BigQuery, an external Postgres),
 #   so the selection lists every app and api spec except that one file.
+# - No enterprise licence key. tests/app/embed.spec.ts and the composer test
+#   "draws a custom chart type on the tile" need it (Enterprise-only services),
+#   so they are left out too. playwright-args splits on spaces, so the grep uses
+#   "." for each space; it matches that one title only.
 # - The five shards become one Boba job; Boba splits the files across copies.
 #   Workers, retries and timeouts stay as their playwright.config.ts sets them.
 name: "E2E: App (Boba benchmark)"
@@ -246,7 +250,6 @@ jobs:
             tests/app/dateZoom.spec.ts
             tests/app/dates.spec.ts
             tests/app/downloadCsv.spec.ts
-            tests/app/embed.spec.ts
             tests/app/explore.spec.ts
             tests/app/explorerUndo.spec.ts
             tests/app/formats.spec.ts
@@ -267,6 +270,7 @@ jobs:
             tests/app/sqlRunner.spec.ts
             tests/app/tableCalculation.spec.ts
             tests/app/userAttributes.spec.ts
+            --grep-invert=draws.a.custom.chart.type.on.the.tile
 
       - name: Lightdash backend log (runner copy)
         if: always()
