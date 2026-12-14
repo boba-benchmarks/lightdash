@@ -18,14 +18,9 @@ permissions:
 jobs:
   app-tests:
     timeout-minutes: 30
-    runs-on: depot-ubuntu-24.04-4
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5]
-    name: "E2E: App (${{ matrix.shard }}/${{ strategy.job-total }})"
+    runs-on: coldtea-boba
+    name: "E2E: App"
     env:
-      PREVIEW_URL: ${{ needs.preview.outputs.url }}
       NODE_OPTIONS: "--max-old-space-size=8192"
     steps:
       - uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
@@ -37,38 +32,177 @@ jobs:
         uses: ./.github/workflows/_setup_node_pnpm
         with:
           install-playwright-browsers: true
+      # We don't have access to your preview environment, so we start Lightdash
+      # inside this job from your own code and seed data. The steps from here
+      # to "Start Lightdash" stand in for your preview. If you keep your
+      # preview, you don't need them.
+      - name: Restore Lightdash build
+        id: build-cache
+        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5
+        with:
+          path: |
+            packages/frontend/build
+            packages/common/dist
+            packages/warehouses/dist
+            packages/visualization/dist
+            packages/formula/dist
+            packages/formula/src/grammar/parser.js
+            packages/backend/src/ee/services/McpService/mcp-chart-app/dist
+            examples/full-jaffle-shop-demo/dbt/dbt_packages
+          key: lightdash-build-${{ github.sha }}
       - name: Build packages/common module
         run: pnpm common-build
-      - name: create-json
-        id: create-json
-        uses: jsdaniell/create-json@b8e77fa01397ca39cc4a6198cc29a3be5481afef # v1.2.3
-        with:
-          name: "credentials.json"
-          json: ${{ secrets.GCP_CREDENTIALS }}
-          dir: "./packages/e2e/fixtures/"
-      - name: Warm preview
-        run: node packages/e2e/warm-preview.mjs "$PREVIEW_URL"
-      - name: Run Playwright
-        run: pnpm -F e2e test tests/app tests/api --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+      # rainbow.toml [runtime] build and the frontend-build tier.
+      - name: Build Lightdash (bundle, warehouses, MCP chart app)
+        if: steps.build-cache.outputs.cache-hit != 'true'
         env:
-          PLAYWRIGHT_BASE_URL: ${{ env.PREVIEW_URL }}
-          PGHOST: ${{ secrets.PGHOST }}
-          PGPASSWORD: ${{ secrets.PGPASSWORD }}
-          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
-          DATABRICKS_PATH: ${{ secrets.DATABRICKS_PATH }}
-          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
-          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
-          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
-          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
-          TRINO_HOST: ${{ secrets.TRINO_HOST }}
-          TRINO_PORT: ${{ secrets.TRINO_PORT }}
-          TRINO_USER: ${{ secrets.TRINO_USER }}
-          TRINO_PASSWORD: ${{ secrets.TRINO_PASSWORD }}
+          NODE_ENV: production
+          TURBO_TELEMETRY_DISABLED: "1"
+          TURBO_NO_UPDATE_NOTIFIER: "1"
+        run: |
+          pnpm turbo run build --filter=@lightdash/warehouses --filter=@lightdash/frontend
+          pnpm -F @lightdash/mcp-chart-app build
+      # The dbt the backend shells out to (dbt1.12), Postgres adapter only: the
+      # other adapters serve the warehouses createProjects.spec.ts connects to.
+      - name: Install dbt 1.12
+        run: |
+          if [ ! -x "$HOME/dbt1.12/bin/dbt" ]; then
+            python3 -m venv "$HOME/dbt1.12"
+            "$HOME/dbt1.12/bin/pip" install -q 'dbt-core~=1.12.0' 'dbt-postgres~=1.10.0'
+          fi
+          mkdir -p "$HOME/ld-bin"
+          ln -sf "$HOME/dbt1.12/bin/dbt" "$HOME/ld-bin/dbt1.12"
+          echo "$HOME/ld-bin" >> "$GITHUB_PATH"
+      # rainbow.toml [env], minus the values only your platform has (licence,
+      # API keys, the public origin). Plain http on localhost, so no secure cookies.
+      - name: Write Lightdash environment
+        run: |
+          cat > "$RUNNER_TEMP/lightdash.env" <<EOF
+          PORT=8080
+          SITE_URL=http://localhost:8080
+          INTERNAL_LIGHTDASH_HOST=http://localhost:8080
+          NODE_ENV=development
+          LIGHTDASH_MODE=pr
+          LIGHTDASH_LOG_LEVEL=info
+          LIGHTDASH_LOG_FORMAT=json
+          LIGHTDASH_SECRET=boba-benchmark-not-a-secret
+          SECURE_COOKIES=false
+          TRUST_PROXY=false
+          SCHEDULER_ENABLED=true
+          ALLOW_MULTIPLE_ORGS=true
+          HEADLESS=true
+          CI=true
+          PGHOST=localhost
+          PGPORT=5432
+          PGUSER=postgres
+          PGPASSWORD=password
+          PGDATABASE=postgres
+          PGMAXCONNECTIONS=30
+          DBT_DEMO_DIR=$GITHUB_WORKSPACE/examples/full-jaffle-shop-demo
+          DBT_PROJECT_DIR=$GITHUB_WORKSPACE/examples/full-jaffle-shop-demo/dbt
+          S3_ENDPOINT=http://localhost:9000
+          S3_REGION=us-east-1
+          S3_BUCKET=default
+          S3_ACCESS_KEY=minioadmin
+          S3_SECRET_KEY=minioadmin
+          S3_FORCE_PATH_STYLE=true
+          EMAIL_SMTP_HOST=localhost
+          EMAIL_SMTP_PORT=1025
+          EMAIL_SMTP_SECURE=false
+          EMAIL_SMTP_USE_AUTH=false
+          EMAIL_SMTP_ALLOW_INVALID_CERT=true
+          EMAIL_SMTP_SENDER_NAME=Lightdash
+          EMAIL_SMTP_SENDER_EMAIL=noreply@lightdash.local
+          LIGHTDASH_PREVIEW_FEATURE_FLAGS_ENABLED=true
+          RUDDERSTACK_WRITE_KEY=preview-notrack
+          RUDDERSTACK_DATA_PLANE_URL=http://localhost:9
+          IS_PULL_REQUEST=true
+          CUSTOM_ROLES_ENABLED=true
+          MCP_ENABLED=true
+          EMBEDDING_ENABLED=true
+          PERSISTENT_DOWNLOAD_URLS_ENABLED=true
+          EXTENDED_USAGE_ANALYTICS=true
+          MICROSOFT_TEAMS_ENABLED=true
+          APPS_RUNTIME_ENABLED=true
+          ALLOW_MISSING_MIGRATIONS=true
+          PGWIRE_PORT=5433
+          PGWIRE_SSL_MODE=disabled
+          AI_COPILOT_ENABLED=true
+          AI_COPILOT_REQUIRES_FEATURE_FLAG=true
+          AI_DEFAULT_PROVIDER=anthropic
+          HEADLESS_BROWSER_HOST=localhost
+          HEADLESS_BROWSER_PORT=3001
+          EOF
+      # rainbow.toml [datastores]. Postgres keeps its data in the home folder.
+      - name: Start Postgres, MinIO and Mailpit
+        run: |
+          docker rm -f ld-db ld-minio ld-mail >/dev/null 2>&1 || true
+          mkdir -p "$HOME/ld-pg"
+          docker run -d --name ld-db -p 5432:5432 \
+            -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=password -e POSTGRES_DB=postgres \
+            -v "$HOME/ld-pg:/var/lib/postgresql" pgvector/pgvector:pg18 >/dev/null
+          docker run -d --name ld-minio -p 9000:9000 \
+            -v "$GITHUB_WORKSPACE/docker/init-minio.sh:/init-minio.sh:ro" --entrypoint /init-minio.sh \
+            -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin -e MINIO_DEFAULT_BUCKETS=default \
+            coollabsio/minio:latest >/dev/null
+          docker run -d --name ld-mail -p 1025:1025 axllent/mailpit:latest >/dev/null
+          until docker exec ld-db pg_isready -q -h 127.0.0.1 -U postgres; do sleep 0.5; done
+          until docker logs ld-minio 2>&1 | grep -q 'Configuring CORS'; do sleep 0.5; done
+          docker ps --format '{{.Names}} {{.Image}} {{.Status}}'
+      # rainbow.toml [seed]: the jaffle warehouse, then the app database. Skipped
+      # when the database already holds both.
+      - name: Migrate and seed Lightdash
+        env:
+          LIGHTDASH_LICENSE_KEY: dummy-build-key
+          SEED_PROJECT_UUID: 3675b69e-8324-4110-bdca-059031aa8da3
+        run: |
+          set -a; . "$RUNNER_TEMP/lightdash.env"; set +a
+          q() { docker exec ld-db psql -U postgres -tAc "$1" 2>/dev/null || true; }
+          dbt_args="--project-dir examples/full-jaffle-shop-demo/dbt --profiles-dir examples/full-jaffle-shop-demo/profiles"
+          if [ ! -d examples/full-jaffle-shop-demo/dbt/dbt_packages ]; then dbt1.12 deps $dbt_args; fi
+          if [ "$(q "select to_regclass('jaffle.orders') is not null")" = "t" ] \
+            && [ "$(q "select count(*) from projects where project_uuid = '$SEED_PROJECT_UUID'")" = "1" ]; then
+            echo "Database already seeded: skipping dbt seed/run, migrate and seed"
+            exit 0
+          fi
+          dbt1.12 seed $dbt_args --full-refresh
+          dbt1.12 run $dbt_args --full-refresh --exclude fanouts_sales_targets
+          pnpm -F backend migrate
+          pnpm -F backend seed
+      # rainbow.toml's "dev" service: the backend from source, serving the bundle on :8080.
+      - name: Start Lightdash
+        run: |
+          set -a; . "$RUNNER_TEMP/lightdash.env"; set +a
+          cd packages/backend
+          nohup node --import tsx src/index.ts > "$RUNNER_TEMP/lightdash-backend.log" 2>&1 &
+          start=$(date +%s)
+          until curl -sf -o /dev/null http://localhost:8080/api/v1/health; do
+            if ! kill -0 $! 2>/dev/null; then tail -n 80 "$RUNNER_TEMP/lightdash-backend.log"; exit 1; fi
+            if [ $(( $(date +%s) - start )) -gt 300 ]; then tail -n 80 "$RUNNER_TEMP/lightdash-backend.log"; exit 1; fi
+            sleep 1
+          done
+          echo "backend healthy after $(( $(date +%s) - start )) s"
+      - name: Warm preview
+        run: node packages/e2e/warm-preview.mjs "http://localhost:8080"
+      - name: Run Playwright
+        uses: coldteadotai/boba@v1
+        env:
+          PLAYWRIGHT_BASE_URL: http://localhost:8080
           TZ: "UTC"
+        with:
+          working-directory: packages/e2e
+          config: packages/e2e/playwright.config.ts
+          # tests/app and tests/api, as your job runs them, minus the tests that
+          # need your warehouse accounts and licence key. With those, drop the
+          # --grep-invert line.
+          playwright-args: >-
+            tests/app tests/api
+            --grep-invert=createProjects\.spec|embed\.spec|draws.a.custom.chart.type.on.the.tile
+            --workers=1
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
         if: failure()
         with:
-          name: playwright-app-${{ matrix.shard }}
+          name: playwright-app
           path: |
             packages/e2e/test-results
             packages/e2e/playwright-report
