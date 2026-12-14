@@ -18,14 +18,9 @@ permissions:
 jobs:
   app-tests:
     timeout-minutes: 30
-    runs-on: depot-ubuntu-24.04-4
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5]
-    name: "E2E: App (${{ matrix.shard }}/${{ strategy.job-total }})"
+    runs-on: coldtea-boba
+    name: "E2E: App"
     env:
-      PREVIEW_URL: ${{ needs.preview.outputs.url }}
       NODE_OPTIONS: "--max-old-space-size=8192"
     steps:
       - uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
@@ -37,38 +32,34 @@ jobs:
         uses: ./.github/workflows/_setup_node_pnpm
         with:
           install-playwright-browsers: true
+      # We don't have access to your preview environment, so we start Lightdash
+      # inside this job from your own code and seed data. This one step stands
+      # in for your preview. If you keep your preview, you don't need it.
+      - name: Start Lightdash in the job
+        uses: ./.github/actions/start-lightdash
       - name: Build packages/common module
         run: pnpm common-build
-      - name: create-json
-        id: create-json
-        uses: jsdaniell/create-json@b8e77fa01397ca39cc4a6198cc29a3be5481afef # v1.2.3
-        with:
-          name: "credentials.json"
-          json: ${{ secrets.GCP_CREDENTIALS }}
-          dir: "./packages/e2e/fixtures/"
       - name: Warm preview
-        run: node packages/e2e/warm-preview.mjs "$PREVIEW_URL"
+        run: node packages/e2e/warm-preview.mjs "http://localhost:8080"
       - name: Run Playwright
-        run: pnpm -F e2e test tests/app tests/api --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+        uses: coldteadotai/boba@v1
         env:
-          PLAYWRIGHT_BASE_URL: ${{ env.PREVIEW_URL }}
-          PGHOST: ${{ secrets.PGHOST }}
-          PGPASSWORD: ${{ secrets.PGPASSWORD }}
-          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
-          DATABRICKS_PATH: ${{ secrets.DATABRICKS_PATH }}
-          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
-          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
-          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
-          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
-          TRINO_HOST: ${{ secrets.TRINO_HOST }}
-          TRINO_PORT: ${{ secrets.TRINO_PORT }}
-          TRINO_USER: ${{ secrets.TRINO_USER }}
-          TRINO_PASSWORD: ${{ secrets.TRINO_PASSWORD }}
+          PLAYWRIGHT_BASE_URL: http://localhost:8080
           TZ: "UTC"
+        with:
+          working-directory: packages/e2e
+          config: packages/e2e/playwright.config.ts
+          # tests/app and tests/api, as your job runs them, minus the tests that
+          # need your warehouse accounts and licence key. With those, drop the
+          # --grep-invert line.
+          playwright-args: >-
+            tests/app tests/api
+            --grep-invert=createProjects\.spec|embed\.spec|draws.a.custom.chart.type.on.the.tile
+            --workers=1
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
         if: failure()
         with:
-          name: playwright-app-${{ matrix.shard }}
+          name: playwright-app
           path: |
             packages/e2e/test-results
             packages/e2e/playwright-report

@@ -40,6 +40,11 @@ test.describe('Settings - Invites', () => {
             })
             .click();
         await expect(page).toHaveURL(/\/organization-setup/);
+        // We don't have access to your preview environment, so we ran Lightdash
+        // inside the job. It answers in a few milliseconds there, and the sign-up
+        // form can reload once while the app settles, which clears a name typed
+        // too early. So we wait for the page to settle before typing.
+        await page.waitForLoadState('networkidle');
         await page.getByLabel('First name').fill('Mary');
         await page.getByLabel('Last name').fill('Green');
         await page.getByPlaceholder('Select your role').click();
