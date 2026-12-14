@@ -271,6 +271,7 @@ jobs:
             tests/app/tableCalculation.spec.ts
             tests/app/userAttributes.spec.ts
             --grep-invert=draws.a.custom.chart.type.on.the.tile
+            --workers=1
 
       - name: Lightdash backend log (runner copy)
         if: always()
